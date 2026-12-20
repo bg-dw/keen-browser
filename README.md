@@ -141,7 +141,7 @@ rustc --edition 2021 --test src/util.rs -o /tmp/util-test && /tmp/util-test
 
 ## Pengembangan
 
-Repo: <https://github.com/bg-dw/keen-browser> (privat).
+Repo: <https://github.com/bg-dw/keen-browser> (publik, lisensi MIT).
 Setiap push ke `main` dan setiap tag `v*` dibangun otomatis oleh
 GitHub Actions (Windows): tes util, build release, lalu installer NSIS
 sebagai artifact; tag `v*` sekaligus menerbitkan GitHub Release berisi
