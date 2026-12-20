@@ -79,14 +79,6 @@
   #find .nav{width:30px; height:30px; font-size:14px;}
   #find .hint{font-size:12px; color:var(--muted);}
 
-  /* Panel menu */
-  #menu{display:none; background:var(--bg2); border-top:1px solid var(--border);
-    padding:6px;}
-  #menu .panel{margin-left:auto; width:300px; max-width:100%;}
-  .mi{display:flex; align-items:center; width:100%; padding:8px 12px;
-    font-size:13.5px; text-align:left; border-radius:8px;}
-  .mi .sc{margin-left:auto; font-size:11.5px; color:var(--muted);}
-
   /* Baris toast */
   #toast{display:none; align-items:center; gap:10px; height:36px; padding:0 14px;
     background:var(--bg2); border-top:1px solid var(--border); font-size:13px;}
@@ -125,7 +117,6 @@
     <button class="nav" id="findclose" title="Tutup (Esc)">&#10005;</button>
     <span class="hint">Enter: berikutnya</span>
   </div>
-  <div id="menu"><div class="panel" id="menupanel"></div></div>
   <div id="toast"><span class="msg" id="toastmsg"></span>
     <button id="toastact" style="display:none"></button>
     <button id="toastx">&#10005;</button></div>
@@ -136,7 +127,7 @@ const $ = id => document.getElementById(id);
 const send = m => { try { window.ipc.postMessage(m); } catch (e) {} };
 let S = { tabs: [], active: 0, url: "", loading: false, bookmarked: false,
           zoom: 1, bookmarks: [], showBookmarks: true };
-let menuOpen = false, findOpen = false, toastTimer = 0;
+let findOpen = false, toastTimer = 0;
 
 /** Laporkan tinggi chrome ke Rust agar area halaman menyesuaikan. */
 function reportHeight() {
@@ -236,57 +227,7 @@ window.__toast = (msg, actionLabel, action) => {
 function hideToast() { $("toast").style.display = "none"; reportHeight(); }
 $("toastx").onclick = hideToast;
 
-/** Buka/tutup panel menu. */
-function setMenu(open) {
-  menuOpen = open;
-  $("menu").style.display = open ? "block" : "none";
-  reportHeight();
-}
-
-/** Buka/tutup baris cari di halaman. */
-function setFind(open) {
-  findOpen = open;
-  $("find").style.display = open ? "flex" : "none";
-  reportHeight();
-  if (open) { const f = $("findinput"); f.focus(); f.select(); }
-}
-window.__openFind = () => setFind(true);
-
-const MENU = [
-  ["new-tab", "Tab baru", "Ctrl+T"],
-  ["new-private-tab", "Tab privat baru", "Ctrl+Shift+N"],
-  ["reopen-closed", "Buka lagi tab tertutup", "Ctrl+Shift+T"],
-  ["history", "Riwayat", "Ctrl+H"],
-  ["bookmarks-page", "Bookmark", ""],
-  ["downloads", "Folder unduhan", "Ctrl+J"],
-  ["toggle-bookmarks-bar", "Tampilkan/sembunyikan bar bookmark", ""],
-  ["zoom-out", "Perkecil", "Ctrl+-"],
-  ["zoom-in", "Perbesar", "Ctrl++"],
-  ["zoom-reset", "Zoom 100%", "Ctrl+0"],
-  ["print", "Cetak", "Ctrl+P"],
-  ["view-source", "Lihat sumber halaman", "Ctrl+U"],
-  ["devtools", "Alat pengembang", "F12"],
-  ["fullscreen", "Layar penuh", "F11"],
-  ["clear-data", "Hapus riwayat & data situs", ""],
-  ["about", "Tentang Keen Browser", ""],
-];
-MENU.forEach(([action, label, sc]) => {
-  const b = document.createElement("button");
-  b.className = "mi";
-  b.innerHTML = "<span></span><span class='sc'></span>";
-  b.children[0].textContent = label;
-  b.children[1].textContent = sc;
-  b.onclick = () => {
-    setMenu(false);
-    if (action === "clear-data" &&
-        !confirm("Hapus riwayat, cookie, dan data situs? Bookmark tetap disimpan."))
-      return;
-    send(action);
-  };
-  $("menupanel").appendChild(b);
-});
-
-$("menubtn").onclick = () => setMenu(!menuOpen);
+$("menubtn").onclick = () => send("menu-toggle");
 $("back").onclick = () => send("back");
 $("fwd").onclick = () => send("forward");
 $("reload").onclick = () => send(S.loading ? "stop" : "reload");
@@ -319,7 +260,6 @@ document.addEventListener("keydown", e => {
   if (e.key === "F5") { e.preventDefault(); send("reload"); }
   else if (e.key === "F11") { e.preventDefault(); send("fullscreen"); }
   else if (e.key === "F12") { e.preventDefault(); send("devtools"); }
-  else if (e.key === "Escape" && menuOpen) setMenu(false);
   else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     const map = { t: "new-tab", w: "close-active", r: "reload", d: "bookmark-toggle",
       h: "history", j: "downloads", p: "print", u: "view-source",

@@ -32,6 +32,10 @@ use util::{decode_component, escape_json, escape_tsv, host_of, normalize_input, 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Tinggi awal chrome (tab + toolbar) dalam piksel logis.
 const CHROME_H: f64 = 88.0;
+/// Lebar panel menu melayang dalam piksel logis.
+const MENU_W: f64 = 300.0;
+/// Tinggi panel menu melayang (16 item) dalam piksel logis.
+const MENU_H: f64 = 540.0;
 
 /// Peristiwa dari webview (chrome/halaman) ke loop utama.
 enum UserEvent {
@@ -73,6 +77,9 @@ struct Tab {
 struct App {
     window: Window,
     chrome: Option<WebView>,
+    /// Panel menu melayang di atas halaman, dibuat malas saat pertama dibuka.
+    menu: Option<WebView>,
+    menu_open: bool,
     context: WebContext,
     proxy: EventLoopProxy<UserEvent>,
     token: String,
@@ -266,6 +273,7 @@ fn page_script(token: &str) -> String {
     const orig = history[m];
     history[m] = function () {{ const r = orig.apply(this, arguments); report(); return r; }};
   }}
+  addEventListener("mousedown", () => send("page-mousedown"), true);
   addEventListener("popstate", report);
   addEventListener("hashchange", report);
   setInterval(report, 2000);
@@ -344,6 +352,11 @@ impl App {
                 size: LogicalSize::new(w.max(1.0), self.chrome_h).into(),
             });
         }
+        if self.menu_open {
+            if let Some(menu) = &self.menu {
+                let _ = menu.set_bounds(self.menu_bounds());
+            }
+        }
         let bounds = self.page_bounds();
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
@@ -362,6 +375,54 @@ impl App {
                     let _ = view.set_memory_usage_level(level);
                 }
             }
+        }
+    }
+
+    /// Batas panel menu melayang: kanan atas, tepat di bawah chrome,
+    /// menimpa halaman tanpa mendorongnya.
+    fn menu_bounds(&self) -> Rect {
+        let (w, h) = self.logical_size();
+        let y = self.chrome_h + 4.0;
+        Rect {
+            position: LogicalPosition::new((w - MENU_W - 6.0).max(0.0), y).into(),
+            size: LogicalSize::new(
+                MENU_W.min(w.max(1.0)),
+                MENU_H.min((h - y - 8.0).max(120.0)),
+            )
+            .into(),
+        }
+    }
+
+    /// Buka/tutup panel menu melayang; webview-nya dibuat saat pertama dibuka.
+    /// @param open true untuk membuka, false untuk menutup.
+    /// @param refocus true bila fokus dikembalikan ke halaman sesudah menutup.
+    fn set_menu(&mut self, open: bool, refocus: bool) {
+        if open && self.menu.is_none() {
+            let proxy = self.proxy.clone();
+            let bounds = self.menu_bounds();
+            let builder = WebViewBuilder::new_with_web_context(&mut self.context)
+                .with_bounds(bounds)
+                .with_html(include_str!("menu.html"))
+                .with_ipc_handler(move |req| {
+                    let _ = proxy.send_event(UserEvent::Chrome(req.body().clone()));
+                });
+            #[cfg(windows)]
+            let builder = builder.with_browser_accelerator_keys(false);
+            match builder.build_as_child(&self.window) {
+                Ok(menu) => self.menu = Some(menu),
+                Err(_) => return,
+            }
+        }
+        self.menu_open = open;
+        if let Some(menu) = &self.menu {
+            let _ = menu.set_visible(open);
+            if open {
+                let _ = menu.set_bounds(self.menu_bounds());
+                let _ = menu.focus();
+            }
+        }
+        if !open && refocus {
+            self.focus_page();
         }
     }
 
@@ -799,7 +860,21 @@ impl App {
             Some((a, rest)) => (a, rest),
             None => (message, ""),
         };
+        if self.menu_open
+            && !matches!(
+                action,
+                "menu-toggle" | "chrome-ready" | "chrome-height" | "url" | "favicon"
+            )
+        {
+            self.set_menu(false, false);
+        }
         match action {
+            "menu-toggle" => {
+                let open = !self.menu_open;
+                self.set_menu(open, true);
+            }
+            "menu-close" => self.set_menu(false, true),
+            "page-mousedown" => {}
             "chrome-ready" => {
                 self.push_state(true);
                 if self.tabs.get(self.active).map(|t| t.url.as_str()) == Some("keen://home") {
@@ -1273,6 +1348,8 @@ fn main() {
     let mut app = App {
         window,
         chrome: None,
+        menu: None,
+        menu_open: false,
         context: WebContext::new(Some(data.join("profile"))),
         proxy: proxy.clone(),
         token: make_token(),

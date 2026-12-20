@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Menu Keen Browser</title>
+<style>
+  :root{
+    --bg2:#f7f8fa; --text:#1c2430; --muted:#5b6575; --border:#c3cad6;
+    --hover:rgba(20,30,50,.08);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg2:#1d232e; --text:#e8ecf3; --muted:#9aa6b8; --border:#333d4d;
+      --hover:rgba(255,255,255,.09);
+    }
+  }
+  *{box-sizing:border-box; margin:0; padding:0; user-select:none;
+    font-family:"Segoe UI",system-ui,sans-serif;}
+  html,body{height:100%; overflow:hidden; background:transparent;}
+  /* Panel melayang: webview ini persis sebesar panelnya. */
+  #panel{height:100%; overflow-y:auto; scrollbar-width:thin;
+    background:var(--bg2); color:var(--text);
+    border:1px solid var(--border); border-radius:12px; padding:6px;
+    box-shadow:0 10px 32px rgba(10,18,36,.28);}
+  button{border:0; background:transparent; color:var(--text); cursor:pointer;
+    border-radius:8px; font-size:13.5px; line-height:1.25;}
+  .mi{display:flex; align-items:center; width:100%; padding:8px 12px;
+    text-align:left;}
+  .mi:hover,.mi:focus{background:var(--hover); outline:0;}
+  .mi .sc{margin-left:auto; padding-left:16px; font-size:11.5px;
+    color:var(--muted);}
+</style>
+</head>
+<body>
+  <div id="panel"></div>
+<script>
+"use strict";
+const send = m => { try { window.ipc.postMessage(m); } catch (e) {} };
+const MENU = [
+  ["new-tab", "Tab baru", "Ctrl+T"],
+  ["new-private-tab", "Tab privat baru", "Ctrl+Shift+N"],
+  ["reopen-closed", "Buka lagi tab tertutup", "Ctrl+Shift+T"],
+  ["history", "Riwayat", "Ctrl+H"],
+  ["bookmarks-page", "Bookmark", ""],
+  ["downloads", "Folder unduhan", "Ctrl+J"],
+  ["toggle-bookmarks-bar", "Tampilkan/sembunyikan bar bookmark", ""],
+  ["zoom-out", "Perkecil", "Ctrl+-"],
+  ["zoom-in", "Perbesar", "Ctrl++"],
+  ["zoom-reset", "Zoom 100%", "Ctrl+0"],
+  ["print", "Cetak", "Ctrl+P"],
+  ["view-source", "Lihat sumber halaman", "Ctrl+U"],
+  ["devtools", "Alat pengembang", "F12"],
+  ["fullscreen", "Layar penuh", "F11"],
+  ["clear-data", "Hapus riwayat & data situs", ""],
+  ["about", "Tentang Keen Browser", ""],
+];
+const panel = document.getElementById("panel");
+const items = MENU.map(([action, label, sc]) => {
+  const b = document.createElement("button");
+  b.className = "mi";
+  b.innerHTML = "<span></span><span class='sc'></span>";
+  b.children[0].textContent = label;
+  b.children[1].textContent = sc;
+  b.onclick = () => {
+    if (action === "clear-data" &&
+        !confirm("Hapus riwayat, cookie, dan data situs? Bookmark tetap disimpan.")) {
+      send("menu-close");
+      return;
+    }
+    send(action);
+  };
+  panel.appendChild(b);
+  return b;
+});
+
+/** Pintasan keyboard panel menu: Esc menutup, panah berpindah item. */
+document.addEventListener("keydown", e => {
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); send("menu-close"); }
+  else if (e.key === "ArrowDown") {
+    e.preventDefault(); items[(i + 1) % items.length].focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(i - 1 + items.length) % items.length].focus();
+  }
+});
+</script>
+</body>
+</html>

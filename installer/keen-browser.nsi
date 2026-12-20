@@ -9,7 +9,7 @@ Unicode True
 !include "LogicLib.nsh"
 
 !define APPNAME "Keen Browser"
-!define APPVERSION "0.1.0"
+!define APPVERSION "0.1.1"
 !define PUBLISHER "Keen"
 !define EXENAME "KeenBrowser.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\KeenBrowser"
