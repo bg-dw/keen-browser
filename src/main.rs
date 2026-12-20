@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod pages;
 mod util;
 
@@ -35,7 +36,7 @@ const CHROME_H: f64 = 88.0;
 /// Lebar panel menu melayang dalam piksel logis.
 const MENU_W: f64 = 300.0;
 /// Tinggi panel menu melayang (16 item) dalam piksel logis.
-const MENU_H: f64 = 540.0;
+const MENU_H: f64 = 572.0;
 /// Argumen mesin WebView2 hemat RAM: tanpa renderer cadangan, tanpa
 /// back/forward cache, cache cakram dibatasi. Dua fitur pertama bawaan wry
 /// (menu mini + SmartScreen) tetap dipertahankan.
@@ -66,6 +67,16 @@ enum UserEvent {
     DownloadDone(String, bool),
     /// Kecepatan internet perangkat (byte/detik): unduh, unggah.
     Speed(u32, u32),
+    /// Buka URL di tab baru (halaman otorisasi Google).
+    OpenUrl(String),
+    /// Login Google berhasil: email dan refresh token.
+    GoogleLoggedIn(String, String),
+    /// Login Google gagal dengan pesan.
+    GoogleLoginFailed(String),
+    /// Data sinkron hasil gabungan dari Drive siap diterapkan.
+    SyncMerged(SyncData),
+    /// Unggah sinkron selesai: berhasil dan pesan.
+    SyncUploaded(bool, String),
 }
 
 /// Satu tab browser; webview dibuat malas saat tab pertama diaktifkan.
@@ -109,6 +120,30 @@ struct App {
     modifiers: ModifiersState,
     /// URL terkini tiap tab, dibaca handler navigasi untuk validasi keen://.
     shared_urls: Arc<Mutex<HashMap<u64, String>>>,
+    /// Brankas password autofill.
+    creds: Vec<account::Cred>,
+    /// Kredensial yang baru ditangkap, menunggu persetujuan simpan.
+    pending_cred: Option<account::Cred>,
+    /// Email Google yang login, kosong bila belum.
+    account_email: String,
+    /// OAuth client ID desktop milik pengguna.
+    google_client_id: String,
+    /// OAuth client secret desktop milik pengguna.
+    google_client_secret: String,
+    /// Refresh token Google tersimpan.
+    google_refresh: String,
+    /// Kata sandi sinkron brankas.
+    sync_passphrase: String,
+    /// Teks waktu sinkron terakhir.
+    last_sync: String,
+}
+
+/// Data hasil gabungan sinkron Drive yang diterapkan ke aplikasi.
+struct SyncData {
+    history: Vec<(String, String, String)>,
+    bookmarks: Vec<(String, String)>,
+    creds: Vec<account::Cred>,
+    vault_ok: bool,
 }
 
 /// Folder data aplikasi: %APPDATA%\KeenBrowser (cadangan: folder exe).
@@ -285,6 +320,19 @@ fn page_script(token: &str) -> String {
     history[m] = function () {{ const r = orig.apply(this, arguments); report(); return r; }};
   }}
   addEventListener("mousedown", () => send("page-mousedown"), true);
+  addEventListener("submit", e => {{
+    try {{
+      const form = e.target;
+      const pw = form.querySelector('input[type="password"]');
+      if (!pw || !pw.value) return;
+      const inputs = [...form.querySelectorAll("input")];
+      const user = inputs.slice(0, inputs.indexOf(pw)).reverse()
+        .find(i => ["text","email","tel",""].includes(i.type) && i.value);
+      send("cred-capture\t" + encodeURIComponent(location.origin) + "\t" +
+        encodeURIComponent(user ? user.value : "") + "\t" +
+        encodeURIComponent(pw.value));
+    }} catch (err) {{}}
+  }}, true);
   addEventListener("popstate", report);
   addEventListener("hashchange", report);
   setInterval(report, 2000);
@@ -305,6 +353,7 @@ fn title_for(url: &str) -> String {
         "keen://history" => "Riwayat".to_string(),
         "keen://bookmarks" => "Bookmark".to_string(),
         "keen://about" => "Tentang Keen Browser".to_string(),
+        "keen://account" => "Akun Google & Sinkron".to_string(),
         _ => {
             let host = host_of(url);
             if host.is_empty() {
@@ -552,12 +601,219 @@ impl App {
         );
     }
 
+
+    /// Muat data akun dari berkas terenkripsi DPAPI.
+    fn load_account(&mut self) {
+        let Ok(blob) = std::fs::read(self.data_dir.join("account.bin")) else {
+            return;
+        };
+        let Some(plain) = account::dpapi_unprotect(&blob) else {
+            return;
+        };
+        for line in String::from_utf8_lossy(&plain).lines() {
+            if let Some((k, v)) = line.split_once('\t') {
+                let v = unescape_tsv(v);
+                match k {
+                    "email" => self.account_email = v,
+                    "client_id" => self.google_client_id = v,
+                    "client_secret" => self.google_client_secret = v,
+                    "refresh" => self.google_refresh = v,
+                    "passphrase" => self.sync_passphrase = v,
+                    "last_sync" => self.last_sync = v,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Simpan data akun terenkripsi DPAPI.
+    fn save_account(&self) {
+        let text = format!(
+            "email\t{}\nclient_id\t{}\nclient_secret\t{}\nrefresh\t{}\npassphrase\t{}\nlast_sync\t{}\n",
+            escape_tsv(&self.account_email),
+            escape_tsv(&self.google_client_id),
+            escape_tsv(&self.google_client_secret),
+            escape_tsv(&self.google_refresh),
+            escape_tsv(&self.sync_passphrase),
+            escape_tsv(&self.last_sync),
+        );
+        if let Some(blob) = account::dpapi_protect(text.as_bytes()) {
+            let _ = std::fs::write(self.data_dir.join("account.bin"), blob);
+        }
+    }
+
+    /// Muat brankas password dari berkas terenkripsi DPAPI.
+    fn load_vault(&mut self) {
+        let Ok(blob) = std::fs::read(self.data_dir.join("vault.bin")) else {
+            return;
+        };
+        let Some(plain) = account::dpapi_unprotect(&blob) else {
+            return;
+        };
+        self.creds = parse_creds(&String::from_utf8_lossy(&plain));
+    }
+
+    /// Simpan brankas password terenkripsi DPAPI.
+    fn save_vault(&self) {
+        let text = serialize_creds(&self.creds);
+        if let Some(blob) = account::dpapi_protect(text.as_bytes()) {
+            let _ = std::fs::write(self.data_dir.join("vault.bin"), blob);
+        }
+    }
+
+    /// Mulai login Google di utas terpisah; halaman otorisasi dibuka di tab.
+    fn start_google_login(&mut self) {
+        if self.google_client_id.is_empty() || self.google_client_secret.is_empty() {
+            self.toast("Isi OAuth client ID + secret dulu di halaman akun.", None, None);
+            return;
+        }
+        let (id, secret, proxy) = (
+            self.google_client_id.clone(),
+            self.google_client_secret.clone(),
+            self.proxy.clone(),
+        );
+        self.toast("Membuka login Google…", None, None);
+        std::thread::spawn(move || {
+            let p = proxy.clone();
+            match account::google_login(&id, &secret, move |url| {
+                let _ = p.send_event(UserEvent::OpenUrl(url));
+            }) {
+                Ok(login) => {
+                    let _ = proxy.send_event(UserEvent::GoogleLoggedIn(
+                        login.email,
+                        login.refresh_token,
+                    ));
+                }
+                Err(msg) => {
+                    let _ = proxy.send_event(UserEvent::GoogleLoginFailed(msg));
+                }
+            }
+        });
+    }
+
+    /// Mulai sinkron Drive: unduh, gabungkan, lalu unggah hasil gabungan.
+    fn start_sync(&mut self) {
+        if self.account_email.is_empty() || self.google_refresh.is_empty() {
+            self.toast("Login Google dulu untuk sinkron.", None, None);
+            return;
+        }
+        let (id, secret, refresh, proxy) = (
+            self.google_client_id.clone(),
+            self.google_client_secret.clone(),
+            self.google_refresh.clone(),
+            self.proxy.clone(),
+        );
+        let local = SyncData {
+            history: self.history.clone(),
+            bookmarks: self.bookmarks.clone(),
+            creds: self.creds.clone(),
+            vault_ok: true,
+        };
+        let passphrase = self.sync_passphrase.clone();
+        self.toast("Menyinkronkan ke Google Drive…", None, None);
+        std::thread::spawn(move || {
+            let Some(access) = account::google_refresh(&id, &secret, &refresh) else {
+                let _ = proxy.send_event(UserEvent::SyncUploaded(
+                    false,
+                    "Token Google tidak bisa disegarkan, login ulang.".into(),
+                ));
+                return;
+            };
+            let remote = account::drive_find(&access)
+                .and_then(|fid| account::drive_download(&access, &fid))
+                .unwrap_or_default();
+            let merged = merge_sync(local, &remote, &passphrase);
+            let _ = proxy.send_event(UserEvent::SyncMerged(merged));
+        });
+    }
+
+    /// Terapkan hasil gabungan sinkron lalu unggah kembali ke Drive.
+    /// @param data data gabungan dari utas sinkron.
+    fn apply_sync(&mut self, data: SyncData) {
+        self.history = data.history;
+        self.bookmarks = data.bookmarks;
+        self.creds = data.creds;
+        self.save_history();
+        self.save_bookmarks();
+        self.save_vault();
+        self.push_state(true);
+        let json = build_sync_json(
+            &self.history,
+            &self.bookmarks,
+            &self.creds,
+            &self.sync_passphrase,
+        );
+        let (id, secret, refresh, proxy) = (
+            self.google_client_id.clone(),
+            self.google_client_secret.clone(),
+            self.google_refresh.clone(),
+            self.proxy.clone(),
+        );
+        let vault_note = if data.vault_ok {
+            String::new()
+        } else {
+            " Brankas jauh tidak dibuka (kata sandi sinkron beda/kosong).".into()
+        };
+        std::thread::spawn(move || {
+            let ok = account::google_refresh(&id, &secret, &refresh)
+                .map(|access| {
+                    let existing = account::drive_find(&access);
+                    account::drive_upload(&access, existing.as_deref(), &json)
+                })
+                .unwrap_or(false);
+            let msg = if ok {
+                format!("Sinkron selesai.{vault_note}")
+            } else {
+                "Unggah sinkron ke Drive gagal.".into()
+            };
+            let _ = proxy.send_event(UserEvent::SyncUploaded(ok, msg));
+        });
+    }
+
+
+    /// Isi formulir login tab dengan kredensial brankas yang cocok origin-nya.
+    /// @param idx indeks tab yang selesai dimuat.
+    fn autofill(&self, idx: usize) {
+        let url = &self.tabs[idx].url;
+        let Some(origin) = origin_of(url) else {
+            return;
+        };
+        let Some(cred) = self.creds.iter().find(|c| c.origin == origin) else {
+            return;
+        };
+        let Some(view) = &self.tabs[idx].view else {
+            return;
+        };
+        let script = format!(
+            "(() => {{ const pw = document.querySelector('input[type=\"password\"]'); \
+             if (!pw || pw.value) return; \
+             const inputs = [...document.querySelectorAll('input')]; \
+             const user = inputs.slice(0, inputs.indexOf(pw)).reverse() \
+               .find(i => ['text','email','tel',''].includes(i.type)); \
+             const set = (el, v) => {{ if (!el) return; \
+               Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') \
+                 .set.call(el, v); \
+               el.dispatchEvent(new Event('input', {{bubbles: true}})); \
+               el.dispatchEvent(new Event('change', {{bubbles: true}})); }}; \
+             set(user, {}); set(pw, {}); }})()",
+            escape_json(&cred.username),
+            escape_json(&cred.password)
+        );
+        let _ = view.evaluate_script(&script);
+    }
+
     /// HTML halaman internal sesuai URL keen:// tab.
     fn internal_html(&self, url: &str) -> String {
         match url {
             "keen://history" => pages::history(&self.history),
             "keen://bookmarks" => pages::bookmarks(&self.bookmarks),
             "keen://about" => pages::about(VERSION, &self.data_dir.display().to_string()),
+            "keen://account" => pages::account(
+                &self.account_email,
+                !self.google_client_id.is_empty(),
+                self.creds.len(),
+                &self.last_sync,
+            ),
             _ => pages::home(&self.bookmarks),
         }
     }
@@ -1006,6 +1262,51 @@ impl App {
             "history" => self.navigate_active("keen://history"),
             "bookmarks-page" => self.navigate_active("keen://bookmarks"),
             "about" => self.navigate_active("keen://about"),
+            "account" => self.navigate_active("keen://account"),
+            "cred-save" => {
+                if let Some(cred) = self.pending_cred.take() {
+                    match self.creds.iter_mut().find(|c| {
+                        c.origin == cred.origin && c.username == cred.username
+                    }) {
+                        Some(existing) => *existing = cred,
+                        None => self.creds.push(cred),
+                    }
+                    self.save_vault();
+                    self.toast("Password tersimpan di brankas.", None, None);
+                }
+            }
+            _ if action == "cred-capture" => {
+                let parts: Vec<&str> = arg.split('\t').collect();
+                if parts.len() == 3 {
+                    let origin = decode_component(parts[0]);
+                    let username = decode_component(parts[1]);
+                    let password = decode_component(parts[2]);
+                    let incognito = from_tab
+                        .and_then(|id| self.tab_index(id))
+                        .map(|i| self.tabs[i].incognito)
+                        .unwrap_or(true);
+                    let known = self.creds.iter().any(|c| {
+                        c.origin == origin && c.username == username && c.password == password
+                    });
+                    if !incognito && !known && origin.starts_with("https://") {
+                        let host = host_of(&origin);
+                        self.pending_cred = Some(account::Cred {
+                            origin,
+                            username,
+                            password,
+                            updated: SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0),
+                        });
+                        self.toast(
+                            &format!("Simpan password untuk {host}?"),
+                            Some("Simpan"),
+                            Some("cred-save"),
+                        );
+                    }
+                }
+            }
             "focus-address" => {
                 if self.fullscreen {
                     self.set_fullscreen(false);
@@ -1195,6 +1496,9 @@ impl App {
                     if !url.is_empty() {
                         self.set_tab_url(idx, &url);
                     }
+                    if !self.tabs[idx].incognito {
+                        self.autofill(idx);
+                    }
                     self.push_state(false);
                 }
             }
@@ -1265,8 +1569,48 @@ impl App {
                     self.save_bookmarks();
                     self.navigate_active("keen://bookmarks");
                     self.push_state(false);
-                } else if ["keen://home", "keen://history", "keen://bookmarks", "keen://about"]
-                    .contains(&url.as_str())
+                } else if url == "keen://account-login" {
+                    self.start_google_login();
+                    self.navigate_active("keen://account");
+                } else if url == "keen://account-sync" {
+                    self.start_sync();
+                    self.navigate_active("keen://account");
+                } else if url == "keen://account-logout" {
+                    self.account_email.clear();
+                    self.google_refresh.clear();
+                    self.save_account();
+                    self.toast("Sudah keluar dari akun Google.", None, None);
+                    self.navigate_active("keen://account");
+                } else if let Some(rest) = url.strip_prefix("keen://account-save-client?") {
+                    for kv in rest.split('&') {
+                        if let Some((k, v)) = kv.split_once('=') {
+                            match k {
+                                "id" => self.google_client_id = decode_component(v),
+                                "secret" => {
+                                    self.google_client_secret = decode_component(v)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.save_account();
+                    self.toast("OAuth client tersimpan.", None, None);
+                    self.navigate_active("keen://account");
+                } else if let Some(rest) =
+                    url.strip_prefix("keen://account-save-passphrase?p=")
+                {
+                    self.sync_passphrase = decode_component(rest);
+                    self.save_account();
+                    self.toast("Kata sandi sinkron tersimpan.", None, None);
+                    self.navigate_active("keen://account");
+                } else if [
+                    "keen://home",
+                    "keen://history",
+                    "keen://bookmarks",
+                    "keen://about",
+                    "keen://account",
+                ]
+                .contains(&url.as_str())
                 {
                     self.navigate_active(&url);
                 }
@@ -1287,6 +1631,34 @@ impl App {
                     ));
                 }
             }
+            UserEvent::OpenUrl(url) => {
+                self.add_tab(&url, true, false);
+            }
+            UserEvent::GoogleLoggedIn(email, refresh) => {
+                self.account_email = email.clone();
+                if !refresh.is_empty() {
+                    self.google_refresh = refresh;
+                }
+                self.save_account();
+                self.toast(&format!("Login Google sebagai {email}."), None, None);
+                self.navigate_active("keen://account");
+                self.start_sync();
+            }
+            UserEvent::GoogleLoginFailed(msg) => {
+                self.toast(&msg, None, None);
+            }
+            UserEvent::SyncMerged(data) => self.apply_sync(data),
+            UserEvent::SyncUploaded(ok, msg) => {
+                if ok {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    self.last_sync = format!("unix {now}");
+                    self.save_account();
+                }
+                self.toast(&msg, None, None);
+            }
             UserEvent::DownloadStarted(name) => {
                 self.toast(&format!("Mengunduh {name}…"), None, None);
             }
@@ -1302,6 +1674,207 @@ impl App {
                 }
             }
         }
+    }
+}
+
+
+/// Serialisasi brankas jadi TSV untuk disimpan/dienkripsi.
+/// @param creds daftar kredensial.
+/// @return teks TSV origin, username, password, waktu ubah.
+fn serialize_creds(creds: &[account::Cred]) -> String {
+    let mut out = String::new();
+    for c in creds {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\n",
+            escape_tsv(&c.origin),
+            escape_tsv(&c.username),
+            escape_tsv(&c.password),
+            c.updated
+        ));
+    }
+    out
+}
+
+/// Baca brankas dari teks TSV.
+/// @param text teks TSV brankas.
+/// @return daftar kredensial.
+fn parse_creds(text: &str) -> Vec<account::Cred> {
+    text.lines()
+        .filter_map(|line| {
+            let mut it = line.split('\t');
+            Some(account::Cred {
+                origin: unescape_tsv(it.next()?),
+                username: unescape_tsv(it.next()?),
+                password: unescape_tsv(it.next()?),
+                updated: it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// Bangun JSON sinkron untuk Drive; brankas dienkripsi kata sandi sinkron.
+/// @param history riwayat lokal.
+/// @param bookmarks bookmark lokal.
+/// @param creds brankas lokal.
+/// @param passphrase kata sandi sinkron, kosong berarti brankas tidak naik.
+/// @return teks JSON sinkron.
+fn build_sync_json(
+    history: &[(String, String, String)],
+    bookmarks: &[(String, String)],
+    creds: &[account::Cred],
+    passphrase: &str,
+) -> String {
+    let hist: Vec<String> = history
+        .iter()
+        .map(|(when, url, title)| {
+            format!(
+                "{{\"when\":{},\"url\":{},\"title\":{}}}",
+                escape_json(when),
+                escape_json(url),
+                escape_json(title)
+            )
+        })
+        .collect();
+    let bms: Vec<String> = bookmarks
+        .iter()
+        .map(|(url, title)| {
+            format!(
+                "{{\"url\":{},\"title\":{}}}",
+                escape_json(url),
+                escape_json(title)
+            )
+        })
+        .collect();
+    let vault = if passphrase.is_empty() {
+        String::new()
+    } else {
+        account::vault_encrypt(passphrase, serialize_creds(creds).as_bytes())
+    };
+    format!(
+        "{{\"history\":[{}],\"bookmarks\":[{}],\"vault\":{}}}",
+        hist.join(","),
+        bms.join(","),
+        escape_json(&vault)
+    )
+}
+
+/// Ambil semua objek JSON datar dari satu array bernama di teks sinkron.
+/// @param json teks JSON sinkron.
+/// @param array nama array.
+/// @return potongan teks tiap objek.
+fn json_objects<'a>(json: &'a str, array: &str) -> Vec<&'a str> {
+    let pat = format!("\"{array}\":[");
+    let Some(start) = json.find(&pat) else {
+        return Vec::new();
+    };
+    let rest = &json[start + pat.len()..];
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut obj_start = None;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, c) in rest.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '{' => {
+                if depth == 0 {
+                    obj_start = Some(i);
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(st) = obj_start.take() {
+                        out.push(&rest[st..=i]);
+                    }
+                }
+            }
+            ']' if depth == 0 => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Gabungkan data lokal dengan JSON sinkron jauh dari Drive.
+/// @param local data lokal saat ini.
+/// @param remote_json JSON jauh, boleh kosong.
+/// @param passphrase kata sandi sinkron untuk membuka brankas jauh.
+/// @return data gabungan; vault_ok false bila brankas jauh tak terbuka.
+fn merge_sync(local: SyncData, remote_json: &str, passphrase: &str) -> SyncData {
+    let mut history = local.history;
+    for obj in json_objects(remote_json, "history") {
+        if let (Some(when), Some(url)) =
+            (account::json_str(obj, "when"), account::json_str(obj, "url"))
+        {
+            let title = account::json_str(obj, "title").unwrap_or_default();
+            if !history.iter().any(|(w, u, _)| *w == when && *u == url) {
+                history.push((when, url, title));
+            }
+        }
+    }
+    history.sort_by(|a, b| a.0.cmp(&b.0));
+    if history.len() > 1000 {
+        history.drain(..history.len() - 1000);
+    }
+
+    let mut bookmarks = local.bookmarks;
+    for obj in json_objects(remote_json, "bookmarks") {
+        if let Some(url) = account::json_str(obj, "url") {
+            if !bookmarks.iter().any(|(u, _)| *u == url) {
+                let title = account::json_str(obj, "title").unwrap_or_default();
+                bookmarks.push((url, title));
+            }
+        }
+    }
+
+    let mut creds = local.creds;
+    let mut vault_ok = true;
+    if let Some(vault) = account::json_str(remote_json, "vault") {
+        if !vault.is_empty() {
+            match account::vault_decrypt(passphrase, &vault) {
+                Some(plain) => {
+                    for remote in parse_creds(&String::from_utf8_lossy(&plain)) {
+                        match creds.iter_mut().find(|c| {
+                            c.origin == remote.origin && c.username == remote.username
+                        }) {
+                            Some(existing) if remote.updated > existing.updated => {
+                                *existing = remote;
+                            }
+                            Some(_) => {}
+                            None => creds.push(remote),
+                        }
+                    }
+                }
+                None => vault_ok = false,
+            }
+        }
+    }
+    SyncData { history, bookmarks, creds, vault_ok }
+}
+
+
+/// Origin (skema + host) URL HTTPS untuk pencocokan brankas.
+/// @param url URL halaman.
+/// @return origin seperti https://contoh.com, atau None.
+fn origin_of(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(format!("https://{host}"))
     }
 }
 
@@ -1536,7 +2109,17 @@ fn main() {
         should_exit: false,
         modifiers: ModifiersState::default(),
         shared_urls: Arc::new(Mutex::new(HashMap::new())),
+        creds: Vec::new(),
+        pending_cred: None,
+        account_email: String::new(),
+        google_client_id: String::new(),
+        google_client_secret: String::new(),
+        google_refresh: String::new(),
+        sync_passphrase: String::new(),
+        last_sync: String::new(),
     };
+    app.load_account();
+    app.load_vault();
 
     // Chrome (tab + toolbar) sebagai webview anak di bagian atas jendela.
     let chrome_proxy = proxy.clone();

@@ -207,3 +207,78 @@ pub fn about(version: &str, data_dir: &str) -> String {
         ),
     )
 }
+
+/// Halaman akun Google: status login, sinkron, dan brankas password.
+/// @param email email Google yang login, kosong bila belum.
+/// @param has_client true bila OAuth client ID sudah diisi.
+/// @param vault_count jumlah password tersimpan di brankas.
+/// @param last_sync teks waktu sinkron terakhir.
+/// @return HTML halaman akun.
+pub fn account(email: &str, has_client: bool, vault_count: usize, last_sync: &str) -> String {
+    let status = if email.is_empty() {
+        "<p class=\"sub\">Belum login. Login Google menyinkronkan riwayat, \
+         bookmark, dan brankas password ke folder tersembunyi aplikasi di \
+         Google Drive Ayah.</p>"
+            .to_string()
+    } else {
+        format!(
+            "<p class=\"sub\">Login sebagai <b>{}</b> — sinkron terakhir: {}</p>",
+            escape_html(email),
+            escape_html(if last_sync.is_empty() { "belum pernah" } else { last_sync })
+        )
+    };
+    let client_note = if has_client {
+        "OAuth client sudah diisi."
+    } else {
+        "Isi dulu OAuth client ID + secret (tipe Desktop app) dari Google \
+         Cloud Console — project rclone Ayah yang sama bisa dipakai."
+    };
+    let body = format!(
+        "<div class=\"logo\">K</div><h1>Akun Google &amp; Sinkron</h1>{status}\
+         <div class=\"list\" style=\"padding:18px\">\
+         <p style=\"margin:0 0 12px;font-size:14px\">{client_note}</p>\
+         <p style=\"display:flex;gap:8px;margin:0 0 10px\">\
+         <input id=\"cid\" placeholder=\"OAuth client ID\" style=\"flex:1;height:40px;\
+         padding:0 12px;border-radius:9px;border:1px solid var(--border);\
+         background:var(--bg);color:var(--text)\">\
+         <input id=\"csecret\" type=\"password\" placeholder=\"Client secret\" \
+         style=\"flex:1;height:40px;padding:0 12px;border-radius:9px;\
+         border:1px solid var(--border);background:var(--bg);color:var(--text)\">\
+         <button onclick=\"simpanClient()\" style=\"height:40px;padding:0 16px;border:0;\
+         border-radius:9px;background:var(--accent);color:#fff;font-weight:600;\
+         cursor:pointer\">Simpan</button></p>\
+         <p style=\"display:flex;gap:8px;margin:0\">\
+         <input id=\"pass\" type=\"password\" placeholder=\"Kata sandi sinkron brankas\" \
+         style=\"flex:1;height:40px;padding:0 12px;border-radius:9px;\
+         border:1px solid var(--border);background:var(--bg);color:var(--text)\">\
+         <button onclick=\"simpanPass()\" style=\"height:40px;padding:0 16px;border:0;\
+         border-radius:9px;background:var(--accent);color:#fff;font-weight:600;\
+         cursor:pointer\">Simpan kata sandi</button></p>\
+         <p style=\"font-size:12.5px;color:var(--muted);margin:10px 0 0\">Kata sandi \
+         sinkron mengenkripsi brankas password sebelum naik ke Drive; tanpa kata \
+         sandi yang sama di komputer lain, brankas tidak bisa dibuka. Jangan lupa.</p>\
+         </div>\
+         <p style=\"display:flex;gap:10px;margin:20px 0\">\
+         <a href=\"keen://account-login\" style=\"padding:11px 20px;border-radius:10px;\
+         background:var(--accent);color:#fff;text-decoration:none;font-weight:600\">\
+         Login Google</a>\
+         <a href=\"keen://account-sync\" style=\"padding:11px 20px;border-radius:10px;\
+         border:1px solid var(--border);color:var(--text);text-decoration:none;\
+         font-weight:600\">Sinkron sekarang</a>\
+         <a href=\"keen://account-logout\" style=\"padding:11px 20px;border-radius:10px;\
+         border:1px solid var(--border);color:#d92d20;text-decoration:none;\
+         font-weight:600\">Keluar</a></p>\
+         <table><tr><td>Brankas password</td><td>{vault_count} tersimpan, \
+         terenkripsi DPAPI Windows di komputer ini</td></tr>\
+         <tr><td>Autofill</td><td>Formulir login situs HTTPS diisi otomatis; \
+         password baru ditawarkan untuk disimpan</td></tr></table>\
+         <script>\
+         function simpanClient(){{location.href='keen://account-save-client?id='+\
+         encodeURIComponent(document.getElementById('cid').value)+'&secret='+\
+         encodeURIComponent(document.getElementById('csecret').value);}}\
+         function simpanPass(){{location.href='keen://account-save-passphrase?p='+\
+         encodeURIComponent(document.getElementById('pass').value);}}\
+         </script>"
+    );
+    shell("Akun Google & Sinkron", &body)
+}

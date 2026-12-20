@@ -26,7 +26,7 @@ Bila belum ada, pasang gratis dari
 
 Cara termudah — installer:
 
-1. Jalankan `Keen-Browser-Setup-v0.1.1.exe` (bahasa Indonesia).
+1. Jalankan `Keen-Browser-Setup-v0.2.0.exe` (bahasa Indonesia).
 2. Terpasang per-pengguna **tanpa admin** ke
    `%LOCALAPPDATA%\Programs\KeenBrowser`, lengkap dengan shortcut desktop,
    shortcut Start Menu, dan uninstaller. Ada pilihan mendaftarkannya agar
@@ -126,7 +126,7 @@ Installer (NSIS) dari Linux:
 
 ```bash
 installer/build-installer.sh
-# hasil: dist/Keen-Browser-Setup-v0.1.1.exe
+# hasil: dist/Keen-Browser-Setup-v0.2.0.exe
 ```
 
 Di Windows: pasang NSIS dari <https://nsis.sourceforge.io>, build exe

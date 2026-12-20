@@ -1,6 +1,6 @@
 [package]
 name = "keen-browser"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Browser Windows ringan berbahasa Rust (mesin WebView2 bawaan Windows)"
 license = "MIT"
@@ -8,6 +8,9 @@ license = "MIT"
 [dependencies]
 tao = "0.38"
 wry = { version = "0.58", features = ["devtools"] }
+aes-gcm = "0.10"
+pbkdf2 = "0.12"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
