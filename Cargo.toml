@@ -9,6 +9,10 @@ license = "MIT"
 tao = "0.38"
 wry = { version = "0.58", features = ["devtools"] }
 
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

@@ -1057,6 +1057,8 @@ name = "keen-browser"
 version = "0.1.1"
 dependencies = [
  "tao",
+ "webview2-com",
+ "windows-core",
  "wry",
 ]
 

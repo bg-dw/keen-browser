@@ -36,6 +36,11 @@ const CHROME_H: f64 = 88.0;
 const MENU_W: f64 = 300.0;
 /// Tinggi panel menu melayang (16 item) dalam piksel logis.
 const MENU_H: f64 = 540.0;
+/// Argumen mesin WebView2 hemat RAM: tanpa renderer cadangan, tanpa
+/// back/forward cache, cache cakram dibatasi. Dua fitur pertama bawaan wry
+/// (menu mini + SmartScreen) tetap dipertahankan.
+#[cfg(windows)]
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache --disk-cache-size=67108864 --media-cache-size=33554432";
 
 /// Peristiwa dari webview (chrome/halaman) ke loop utama.
 enum UserEvent {
@@ -59,6 +64,8 @@ enum UserEvent {
     DownloadStarted(String),
     /// Unduhan selesai (nama berkas, berhasil).
     DownloadDone(String, bool),
+    /// Kecepatan internet perangkat (byte/detik): unduh, unggah.
+    Speed(u32, u32),
 }
 
 /// Satu tab browser; webview dibuat malas saat tab pertama diaktifkan.
@@ -71,6 +78,8 @@ struct Tab {
     loading: bool,
     zoom: f64,
     incognito: bool,
+    /// Renderer ditidurkan (TrySuspend) karena tab di latar.
+    suspended: bool,
 }
 
 /// Seluruh keadaan browser.
@@ -341,9 +350,9 @@ impl App {
         }
     }
 
-    /// Atur ulang posisi chrome dan tab aktif; tab lain disembunyikan
-    /// dan target memorinya diturunkan agar ringan.
-    fn layout(&self) {
+    /// Atur ulang posisi chrome dan tab aktif; tab latar disembunyikan
+    /// dan renderer-nya ditidurkan agar RAM hemat.
+    fn layout(&mut self) {
         let (w, _) = self.logical_size();
         if let Some(chrome) = &self.chrome {
             let _ = chrome.set_visible(!self.fullscreen);
@@ -358,22 +367,24 @@ impl App {
             }
         }
         let bounds = self.page_bounds();
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(view) = &tab.view {
-                let is_active = i == self.active;
-                let _ = view.set_visible(is_active);
-                if is_active {
-                    let _ = view.set_bounds(bounds);
+        for i in 0..self.tabs.len() {
+            let is_active = i == self.active;
+            if self.tabs[i].view.is_none() {
+                continue;
+            }
+            if is_active {
+                if self.tabs[i].suspended {
+                    resume_view(self.tabs[i].view.as_ref().unwrap());
+                    self.tabs[i].suspended = false;
                 }
-                #[cfg(windows)]
-                {
-                    let level = if is_active {
-                        MemoryUsageLevel::Normal
-                    } else {
-                        MemoryUsageLevel::Low
-                    };
-                    let _ = view.set_memory_usage_level(level);
-                }
+            } else if !self.tabs[i].suspended && !self.tabs[i].loading {
+                suspend_view(self.tabs[i].view.as_ref().unwrap());
+                self.tabs[i].suspended = true;
+            }
+            let view = self.tabs[i].view.as_ref().unwrap();
+            let _ = view.set_visible(is_active);
+            if is_active {
+                let _ = view.set_bounds(bounds);
             }
         }
     }
@@ -407,19 +418,24 @@ impl App {
                     let _ = proxy.send_event(UserEvent::Chrome(req.body().clone()));
                 });
             #[cfg(windows)]
-            let builder = builder.with_browser_accelerator_keys(false);
+            let builder = builder
+                .with_browser_accelerator_keys(false)
+                .with_additional_browser_args(BROWSER_ARGS);
             match builder.build_as_child(&self.window) {
                 Ok(menu) => self.menu = Some(menu),
                 Err(_) => return,
             }
         }
         self.menu_open = open;
-        if let Some(menu) = &self.menu {
-            let _ = menu.set_visible(open);
-            if open {
+        if open {
+            if let Some(menu) = &self.menu {
+                let _ = menu.set_visible(true);
                 let _ = menu.set_bounds(self.menu_bounds());
                 let _ = menu.focus();
             }
+        } else {
+            // Panel dihancurkan agar RAM-nya kembali; dibuat lagi saat dibuka.
+            self.menu = None;
         }
         if !open && refocus {
             self.focus_page();
@@ -580,7 +596,9 @@ impl App {
         {
             // Pintasan browser ditangani skrip kita sendiri agar konsisten
             // (Ctrl+T/W/L/F/dll); menu klik kanan bawaan tetap aktif.
-            builder = builder.with_browser_accelerator_keys(false);
+            builder = builder
+                .with_browser_accelerator_keys(false)
+                .with_additional_browser_args(BROWSER_ARGS);
         }
         if let Some(html) = html {
             builder = builder.with_html(html);
@@ -715,6 +733,7 @@ impl App {
             loading: false,
             zoom: 1.0,
             incognito,
+            suspended: false,
         });
         if let Ok(mut map) = self.shared_urls.lock() {
             map.insert(id, url.to_string());
@@ -1168,6 +1187,9 @@ impl App {
             UserEvent::Loaded(id, url) => {
                 if let Some(idx) = self.tab_index(id) {
                     self.tabs[idx].loading = false;
+                    if idx != self.active {
+                        self.layout();
+                    }
                     if url == "about:blank" && is_internal(&self.tabs[idx].url) {
                         self.push_state(false);
                         return;
@@ -1244,6 +1266,13 @@ impl App {
                     );
                 }
             }
+            UserEvent::Speed(down, up) => {
+                if let Some(chrome) = &self.chrome {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__speed && window.__speed({down}, {up})"
+                    ));
+                }
+            }
             UserEvent::DownloadStarted(name) => {
                 self.toast(&format!("Mengunduh {name}…"), None, None);
             }
@@ -1309,6 +1338,131 @@ fn load_session(path: &PathBuf) -> (usize, Vec<String>) {
         .collect();
     (active, urls)
 }
+
+
+/// Tidurkan renderer tab latar (TrySuspend): skrip dijeda, RAM turun.
+/// Di luar Windows tidak ada padanannya, jadi tidak melakukan apa-apa.
+/// @param view webview tab yang ditidurkan.
+#[cfg(windows)]
+fn suspend_view(view: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_3>() {
+        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = core.TrySuspend(&handler);
+        }
+    }
+}
+
+/// Tidurkan renderer tab latar (TrySuspend): skrip dijeda, RAM turun.
+/// Di luar Windows tidak ada padanannya, jadi tidak melakukan apa-apa.
+/// @param view webview tab yang ditidurkan.
+#[cfg(not(windows))]
+fn suspend_view(_view: &WebView) {}
+
+/// Bangunkan renderer tab yang ditidurkan.
+/// @param view webview tab yang dibangunkan.
+#[cfg(windows)]
+fn resume_view(view: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+    if let Ok(core) = view.webview().cast::<ICoreWebView2_3>() {
+        unsafe {
+            let _ = core.Resume();
+        }
+    }
+}
+
+/// Bangunkan renderer tab yang ditidurkan.
+/// @param view webview tab yang dibangunkan.
+#[cfg(not(windows))]
+fn resume_view(_view: &WebView) {}
+
+/// Baca counter byte antarmuka internet utama Windows.
+/// @return pasangan (byte masuk, byte keluar, indeks antarmuka) bila terbaca.
+#[cfg(windows)]
+fn net_counters() -> Option<(u32, u32, u32)> {
+    #[repr(C)]
+    struct MibIfRow {
+        wsz_name: [u16; 256],
+        dw_index: u32,
+        dw_type: u32,
+        dw_mtu: u32,
+        dw_speed: u32,
+        dw_phys_addr_len: u32,
+        b_phys_addr: [u8; 8],
+        dw_admin_status: u32,
+        dw_oper_status: u32,
+        dw_last_change: u32,
+        dw_in_octets: u32,
+        dw_in_ucast_pkts: u32,
+        dw_in_nucast_pkts: u32,
+        dw_in_discards: u32,
+        dw_in_errors: u32,
+        dw_in_unknown_protos: u32,
+        dw_out_octets: u32,
+        dw_out_ucast_pkts: u32,
+        dw_out_nucast_pkts: u32,
+        dw_out_discards: u32,
+        dw_out_errors: u32,
+        dw_out_qlen: u32,
+        dw_descr_len: u32,
+        b_descr: [u8; 256],
+    }
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetBestInterface(dest: u32, index: *mut u32) -> u32;
+        fn GetIfEntry(row: *mut MibIfRow) -> u32;
+    }
+    unsafe {
+        let mut index = 0u32;
+        // Tujuan 8.8.8.8 hanya untuk memilih antarmuka rute internet.
+        if GetBestInterface(u32::from_ne_bytes([8, 8, 8, 8]), &mut index) != 0 {
+            return None;
+        }
+        let mut row: MibIfRow = std::mem::zeroed();
+        row.dw_index = index;
+        if GetIfEntry(&mut row) != 0 {
+            return None;
+        }
+        Some((row.dw_in_octets, row.dw_out_octets, index))
+    }
+}
+
+/// Utas pengukur kecepatan internet: baca counter tiap detik, kirim
+/// selisihnya (byte/detik) ke poni di chrome.
+/// @param proxy saluran peristiwa ke loop utama.
+#[cfg(windows)]
+fn spawn_speed_meter(proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || {
+        let mut prev: Option<(u32, u32, u32)> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(now) = net_counters() else {
+                prev = None;
+                continue;
+            };
+            if let Some((pin, pout, pidx)) = prev {
+                if pidx == now.2 {
+                    let down = now.0.wrapping_sub(pin);
+                    let up = now.1.wrapping_sub(pout);
+                    if proxy.send_event(UserEvent::Speed(down, up)).is_err() {
+                        break;
+                    }
+                }
+            }
+            prev = Some(now);
+        }
+    });
+}
+
+/// Utas pengukur kecepatan internet: baca counter tiap detik, kirim
+/// selisihnya (byte/detik) ke poni di chrome.
+/// @param proxy saluran peristiwa ke loop utama.
+#[cfg(not(windows))]
+fn spawn_speed_meter(_proxy: EventLoopProxy<UserEvent>) {}
 
 /// Titik masuk: buat jendela, chrome, pulihkan sesi, lalu jalankan loop.
 fn main() {
@@ -1380,7 +1534,9 @@ fn main() {
             let _ = chrome_proxy.send_event(UserEvent::Chrome(req.body().clone()));
         });
     #[cfg(windows)]
-    let chrome_builder = chrome_builder.with_browser_accelerator_keys(false);
+    let chrome_builder = chrome_builder
+        .with_browser_accelerator_keys(false)
+        .with_additional_browser_args(BROWSER_ARGS);
     match chrome_builder.build_as_child(&app.window) {
         Ok(chrome) => app.chrome = Some(chrome),
         Err(e) => {
@@ -1416,6 +1572,7 @@ fn main() {
     }
     app.layout();
     app.push_state(true);
+    spawn_speed_meter(proxy.clone());
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -1466,15 +1623,20 @@ fn main() {
                 WindowEvent::Focused(focused) => {
                     // Jendela tidak aktif: turunkan target memori tab aktif.
                     #[cfg(windows)]
-                    if let Some(view) =
-                        app.tabs.get(app.active).and_then(|t| t.view.as_ref())
                     {
                         let level = if focused {
                             MemoryUsageLevel::Normal
                         } else {
                             MemoryUsageLevel::Low
                         };
-                        let _ = view.set_memory_usage_level(level);
+                        if let Some(view) =
+                            app.tabs.get(app.active).and_then(|t| t.view.as_ref())
+                        {
+                            let _ = view.set_memory_usage_level(level);
+                        }
+                        if let Some(chrome) = &app.chrome {
+                            let _ = chrome.set_memory_usage_level(level);
+                        }
                     }
                     #[cfg(not(windows))]
                     let _ = focused;
