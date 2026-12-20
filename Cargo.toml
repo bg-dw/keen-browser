@@ -1,0 +1,17 @@
+[package]
+name = "keen-browser"
+version = "0.1.0"
+edition = "2021"
+description = "Browser Windows ringan berbahasa Rust (mesin WebView2 bawaan Windows)"
+license = "MIT"
+
+[dependencies]
+tao = "0.38"
+wry = { version = "0.58", features = ["devtools"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

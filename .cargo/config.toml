@@ -1,0 +1,4 @@
+# Cross-compile dari Linux ke Windows (GNU). Di Windows dengan MSVC,
+# bagian ini tidak berpengaruh.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"

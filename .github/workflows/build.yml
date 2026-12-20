@@ -1,0 +1,72 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 (exe + installer)
+    runs-on: windows-latest
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Pasang Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Tes fungsi murni
+        shell: pwsh
+        run: |
+          rustc --edition 2021 --test src/util.rs -o util-test.exe
+          .\util-test.exe
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Pasang NSIS
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: Bangun installer
+        shell: pwsh
+        run: installer\build-installer.ps1 -SkipBuild
+
+      - name: Kemas versi portabel
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable | Out-Null
+          Copy-Item target\release\keen-browser.exe portable\KeenBrowser.exe
+          Copy-Item README.md portable\README.md
+          Compress-Archive -Path portable\* -DestinationPath dist\KeenBrowser-portable.zip -Force
+
+      - name: Unggah artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: keen-browser-windows-x64
+          path: |
+            dist/Keen-Browser-Setup-*.exe
+            dist/KeenBrowser-portable.zip
+          if-no-files-found: error
+
+      - name: Terbitkan rilis (tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Keen-Browser-Setup-*.exe
+            dist/KeenBrowser-portable.zip
+          generate_release_notes: true
