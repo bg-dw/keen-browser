@@ -25,8 +25,18 @@
   button:disabled{opacity:.35; cursor:default; background:transparent;}
 
   /* Baris tab */
+  /* Title bar buatan sendiri: poni di tengah paling atas, tombol jendela kanan. */
+  #titlebar{display:flex; align-items:center; height:36px; padding-left:12px;
+    user-select:none;}
+  #win-title{font-size:12.5px; color:var(--muted); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; max-width:calc(50% - 130px);}
+  #caption{margin-left:auto; display:flex; align-self:stretch;}
+  #caption button{width:46px; border:0; background:transparent; color:var(--text);
+    font-size:13px; cursor:pointer;}
+  #caption button:hover{background:var(--hover);}
+  #caption #win-close:hover{background:#e81123; color:#fff;}
   #tabs{display:flex; align-items:flex-end; gap:4px; height:38px;
-    padding:6px 8px 0 8px; max-width:calc(50% - 112px);}
+    padding:6px 8px 0 8px;}
   /* Poni meter kecepatan internet di tengah atas. */
   #notch{position:fixed; top:0; left:50%; transform:translateX(-50%);
     height:30px; min-width:204px; padding:0 18px; z-index:5;
@@ -103,9 +113,17 @@
 </style>
 </head>
 <body>
-  <div id="notch" title="Kecepatan internet perangkat ini">
-    <span><span class="down">&#8595;</span> <b id="sp-down">0 KB/s</b></span>
-    <span><span class="up">&#8593;</span> <b id="sp-up">0 KB/s</b></span>
+  <div id="titlebar">
+    <span id="win-title">Keen Browser</span>
+    <div id="notch" title="Kecepatan internet perangkat ini">
+      <span><span class="down">&#8595;</span> <b id="sp-down">0 KB/s</b></span>
+      <span><span class="up">&#8593;</span> <b id="sp-up">0 KB/s</b></span>
+    </div>
+    <div id="caption">
+      <button id="win-min" title="Perkecil">&#8722;</button>
+      <button id="win-max" title="Perbesar / pulihkan">&#9634;</button>
+      <button id="win-close" title="Tutup">&#10005;</button>
+    </div>
   </div>
   <div id="tabs"></div>
   <div id="toolbar">
@@ -150,6 +168,9 @@ function reportHeight() {
 
 /** Gambar ulang tab, toolbar, dan baris bookmark dari state terbaru. */
 function render() {
+  const aktif = S.tabs[S.active];
+  $("win-title").textContent =
+    (aktif && aktif.title ? aktif.title + " \u2014 " : "") + "Keen Browser";
   const strip = $("tabs");
   strip.innerHTML = "";
   S.tabs.forEach((t, i) => {
@@ -234,6 +255,15 @@ window.__speed = (down, up) => {
   $("sp-down").textContent = fmtSpeed(spDown);
   $("sp-up").textContent = fmtSpeed(spUp);
 };
+
+$("win-min").onclick = () => send("win-min");
+$("win-max").onclick = () => send("win-max");
+$("win-close").onclick = () => send("win-close");
+/** Seret jendela dari title bar (bukan dari tombol/poni); klik ganda = perbesar. */
+$("titlebar").addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("#caption, #notch")) return;
+  send(e.detail === 2 ? "win-max" : "drag-window");
+});
 
 /** Fokuskan address bar dan pilih semua teksnya. */
 window.__focusAddress = () => { const a = $("addr"); a.focus(); a.select(); };

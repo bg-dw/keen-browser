@@ -104,6 +104,8 @@ struct App {
     show_bookmarks: bool,
     closed: Vec<String>,
     fullscreen: bool,
+    /// Diminta keluar lewat tombol tutup title bar.
+    should_exit: bool,
     modifiers: ModifiersState,
     /// URL terkini tiap tab, dibaca handler navigasi untuk validasi keen://.
     shared_urls: Arc<Mutex<HashMap<u64, String>>>,
@@ -888,6 +890,18 @@ impl App {
             self.set_menu(false, false);
         }
         match action {
+            "drag-window" => {
+                let _ = self.window.drag_window();
+            }
+            "win-min" => self.window.set_minimized(true),
+            "win-max" => {
+                let max = self.window.is_maximized();
+                self.window.set_maximized(!max);
+            }
+            "win-close" => {
+                self.save_session();
+                self.should_exit = true;
+            }
             "menu-toggle" => {
                 let open = !self.menu_open;
                 self.set_menu(open, true);
@@ -1481,6 +1495,7 @@ fn main() {
 
     let window = match WindowBuilder::new()
         .with_title("Keen Browser")
+        .with_decorations(false)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(480.0, 360.0))
         .with_window_icon(window_icon())
@@ -1518,6 +1533,7 @@ fn main() {
         show_bookmarks,
         closed: Vec::new(),
         fullscreen: false,
+        should_exit: false,
         modifiers: ModifiersState::default(),
         shared_urls: Arc::new(Mutex::new(HashMap::new())),
     };
@@ -1577,7 +1593,12 @@ fn main() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(ev) => app.handle_event(ev),
+            Event::UserEvent(ev) => {
+                app.handle_event(ev);
+                if app.should_exit {
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
                     app.save_session();
